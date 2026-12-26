@@ -659,7 +659,7 @@ index 1d1fcbd24..9c4eff3f1 100644
      /// its group goes at once (`Work::send`).
      pub(crate) fn send(&self) {
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index fcb34f570..a74f0d817 100644
+index fcb34f570..443eb428b 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
 @@ -263,6 +263,8 @@ fn role(core: &Arc<Core>) -> Role {
@@ -683,7 +683,17 @@ index fcb34f570..a74f0d817 100644
      /// The consumer's hooks around each allocation of the pool: its map before any of its blocks
      /// goes out, and its unmap before the allocation is freed. `None` where the consumer keeps no
      /// mapping of its own.
-@@ -1057,6 +1064,7 @@ impl Device {
+@@ -739,7 +746,8 @@ impl Device {
+         }
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         queried.driver_bugs.extend(options.driver_bugs);
+-        let capabilities = floor::decide(&queried).map_err(Error::BelowFloor)?;
++        let capabilities = floor::decide_for(&queried, instance.presents())
++            .map_err(Error::BelowFloor)?;
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         let capabilities = match options.memory {
+             Some(view) => {
+@@ -1057,6 +1065,7 @@ impl Device {
              },
          );
          let core = Arc::new(Core {
@@ -691,7 +701,7 @@ index fcb34f570..a74f0d817 100644
              instance,
              physical: raw,
              device,
-@@ -1816,10 +1824,12 @@ pub(crate) const COMPILE_STACK: usize = 8 << 20;
+@@ -1816,10 +1825,12 @@ pub(crate) const COMPILE_STACK: usize = 8 << 20;
  /// Starts a thread of the runtime's by `builder`, which names it and runs `body` holding a slot of
  /// the device's [`Gauges::threads`](crate::Gauges::threads) until it ends: every thread the runtime
  /// starts starts here. It returns once the thread holds its slot, so a reading of the gauge
@@ -705,7 +715,7 @@ index fcb34f570..a74f0d817 100644
      body: impl FnOnce() + Send + 'static,
  ) -> std::io::Result<thread::JoinHandle<()>> {
      let counters = counters.clone();
-@@ -1827,6 +1837,9 @@ pub(crate) fn start(
+@@ -1827,6 +1838,9 @@ pub(crate) fn start(
      let (holding, held) = mpsc::channel::<()>();
      let handle = builder.spawn(move || {
          let _slot = counters.thread_started();
@@ -715,7 +725,7 @@ index fcb34f570..a74f0d817 100644
          drop(holding);
          body();
      })?;
-@@ -1884,7 +1897,8 @@ fn spawn(name: &str, core: &Arc<Core>, role: Role, body: fn(Arc<Core>)) -> Resul
+@@ -1884,7 +1898,8 @@ fn spawn(name: &str, core: &Arc<Core>, role: Role, body: fn(Arc<Core>)) -> Resul
      }
      #[cfg(target_os = "macos")]
      let awaited = role == Role::Submit || role.completes();
@@ -795,7 +805,7 @@ index bc251a5ca..7a1e43e2b 100644
              Refusal::BufferPastBlock { .. } => RefusalBasis::MetalMeasured,
              Refusal::PlacedBlock { .. } => RefusalBasis::Ours,
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 5eb24df5d..26d1f55f4 100644
+index 5eb24df5d..68f1ea378 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -2063,13 +2063,24 @@ pub struct MemoryTypes {
@@ -824,9 +834,11 @@ index 5eb24df5d..26d1f55f4 100644
  }
  
  /// Reads what [`decide`] and the device's making need, as of a device that lists none of
-@@ -2187,6 +2198,13 @@ pub(crate) unsafe fn query(
+@@ -2186,7 +2197,15 @@ pub(crate) unsafe fn query(
+ }
  
  /// Decides from what [`query`] read.
++#[cfg(test)]
  pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
 +    decide_for(device, true)
 +}
@@ -838,7 +850,7 @@ index 5eb24df5d..26d1f55f4 100644
      let version = device.properties.api_version;
      if version < VERSION {
          return Err(BelowFloor {
-@@ -2194,7 +2212,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -2194,7 +2213,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          });
      }
      let mut missing = Vec::new();
@@ -847,7 +859,7 @@ index 5eb24df5d..26d1f55f4 100644
          if !device.lists(extension) {
              missing.push(Missing::Extension(extension));
          }
-@@ -2307,7 +2325,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -2307,7 +2326,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          indirect_commands: indirect_commands(device, &features),
          driver_bugs: device.driver_bugs.clone(),
          features,
@@ -929,7 +941,7 @@ index 8b7f93273..e8d59ec67 100644
                      handle,
                      memory_type: index,
 diff --git a/crates/metal2vulkan-runtime/src/instance.rs b/crates/metal2vulkan-runtime/src/instance.rs
-index 86b435b68..35244ab31 100644
+index 86b435b68..5eda42646 100644
 --- a/crates/metal2vulkan-runtime/src/instance.rs
 +++ b/crates/metal2vulkan-runtime/src/instance.rs
 @@ -48,6 +48,9 @@ pub(crate) struct Shared {
@@ -1022,7 +1034,7 @@ index 86b435b68..35244ab31 100644
          let pointers: Vec<*const c_char> = names.iter().map(|name| name.as_ptr()).collect();
          let application = vk::ApplicationInfo::default().api_version(floor::VERSION);
          // Where the loader offers the listing of portability devices, they are listed too.
-@@ -173,6 +223,7 @@ impl Instance {
+@@ -173,11 +223,18 @@ impl Instance {
                  extensions: names,
                  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
                  park_destroy: std::sync::Mutex::new(None),
@@ -1030,7 +1042,18 @@ index 86b435b68..35244ab31 100644
                  teardowns: Arc::default(),
              }),
          })
-@@ -287,8 +338,19 @@ pub(crate) fn enabled(
+     }
+ 
++    /// (ios-hyper) Whether the consumer presents through Vulkan: false for
++    /// [`Instance::without_presentation`].
++    pub(crate) fn presents(&self) -> bool {
++        self.shared.presentation
++    }
++
+     /// No Metal counterpart: the instance extensions enabled, the floor's first.
+     pub fn extensions(&self) -> &[CString] {
+         &self.shared.extensions
+@@ -287,8 +344,19 @@ pub(crate) fn enabled(
      drivers: &[CString],
      extensions: &[&CStr],
      direct: bool,
@@ -1050,7 +1073,7 @@ index 86b435b68..35244ab31 100644
          .map(|&name| name.to_owned())
          .collect();
      let lists =
-@@ -353,7 +415,7 @@ impl PhysicalDevice {
+@@ -353,7 +421,7 @@ impl PhysicalDevice {
      pub fn check(&self) -> Result<floor::Capabilities, floor::BelowFloor> {
          let (entry, instance) = self.instance.raw();
          // SAFETY: the instance listed the device, and was created at the floor's version.
