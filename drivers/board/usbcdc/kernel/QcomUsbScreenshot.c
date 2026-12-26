@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+/* First: the SoC profile's QUD_SCREENSHOT_MAX_BYTES (4096 on the sm8850), not the default of 12 MiB. With that in its bss the
+ * kernel and a payload ramdisk reached past the loader's RESIDENT_RD_OFFSET: "kernel and ramdisk overlap the resident image". */
+#include "../include/QcomUsbSoc.h"
 #include "QcomUsbScreenshot.h"
 #include "QcomUsbControl.h"
 
